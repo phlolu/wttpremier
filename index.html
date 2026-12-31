@@ -17,7 +17,7 @@
 @media(max-width:560px){.playerrow{grid-template-columns:minmax(0,1fr) 40px 30px 40px minmax(0,1fr)}}
 .tabs{display:flex;gap:8px;margin:0 0 16px}.tabs button{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:9px 16px;font:inherit;font-weight:700;cursor:pointer}
 .tabs button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
-body.champ aside,body.champ main>section:nth-of-type(n+3),body.champ .team .sub{display:none}
+body.champ aside,body.champ main>section:nth-of-type(n+3):not(#benchSection),body.champ .team .sub{display:none}
 body.champ .grid{grid-template-columns:minmax(0,1fr)}
 #champError{color:var(--red);margin:0 0 12px}body:not(.champ) #champError{display:none}
 .playerrow .pos-QB{color:#ff6b8b;background:#ff6b8b26}.playerrow .pos-RB{color:#3fe0b0;background:#3fe0b026}.playerrow .pos-WR{color:#5cb8ff;background:#5cb8ff26}.playerrow .pos-TE{color:#ffae58;background:#ffae5826}.playerrow .pos-K{color:#c79bff;background:#c79bff26}.playerrow .pos-DEF{color:#c9a27e;background:#c9a27e26}
@@ -42,6 +42,7 @@ body:not(.champ) #editor,body.semi #editor{display:none!important}#editor{margin
 #peek{position:fixed;inset:0;z-index:20;background:#000a;display:flex;align-items:center;justify-content:center;padding:16px}#peek[hidden]{display:none}
 #peekBox{background:#1b2032;border:1px solid var(--line);border-radius:16px;padding:16px;width:100%;max-width:420px;max-height:85%;overflow:auto;font-size:14px;line-height:1.7}
 #peekClose{float:right;font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--text);cursor:pointer}
+body:not(.champ) #benchSection{display:none}.playerrow .pos-BN{color:var(--muted);background:#ffffff14}
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&display=swap">
 </head>
@@ -105,6 +106,11 @@ body:not(.champ) #editor,body.semi #editor{display:none!important}#editor{margin
       <section class="panel">
         <div class="sectionhead"><h2>Starting lineup comparison</h2><span class="tag">SIDE BY SIDE</span></div>
         <div id="lineup" class="empty">Your two starting lineups will appear here after connecting.</div>
+      </section>
+
+      <section class="panel" id="benchSection">
+        <div class="sectionhead"><h2>Bench comparison</h2><span class="tag">SIDE BY SIDE</span></div>
+        <div id="bench" class="empty">Loading bench…</div>
       </section>
 
       <section class="panel">
@@ -208,6 +214,15 @@ body:not(.champ) #editor,body.semi #editor{display:none!important}#editor{margin
     return null;
   }
   let slots = [];
+  // An empty cell (no id) is a shorter bench; '0' is an unfilled starting spot.
+  function playerRow(a,b,aid,bid,badge) {
+      const ap = aid && aid !== '0' ? playerInfo(aid) : {name:aid===undefined?'':'Empty slot',position:'',team:''};
+      const bp = bid && bid !== '0' ? playerInfo(bid) : {name:bid===undefined?'':'Empty slot',position:'',team:''};
+      const apos = badge(ap,bp);
+      const as = aid && a.calculatedPlayers[String(aid)] != null ? fmt(a.calculatedPlayers[String(aid)]) : '—';
+      const bs = bid && b.calculatedPlayers[String(bid)] != null ? fmt(b.calculatedPlayers[String(bid)]) : '—';
+      return `<div class="playerrow"><div class="playercell"><div class="playername">${esc(ap.name)}</div><div class="playerteam"><span class="pt-${esc(ap.position)}">${esc(ap.position)}</span>${ap.team ? ' · '+esc(ap.team) : ''}</div><div class="playerteam">${gameHtml(ap.team)}</div></div><div class="pts">${as}<div class="proj">${projText(a,aid)}</div></div><div class="pos pos-${esc(apos)}">${apos==='WRT' ? '<span class="pt-WR">W</span><span class="pt-RB">R</span><span class="pt-TE">T</span>' : esc(apos)}</div><div class="pts">${bs}<div class="proj">${projText(b,bid)}</div></div><div class="playercell right"><div class="playername">${esc(bp.name)}</div><div class="playerteam"><span class="pt-${esc(bp.position)}">${esc(bp.position)}</span>${bp.team ? ' · '+esc(bp.team) : ''}</div><div class="playerteam">${gameHtml(bp.team)}</div></div></div>`;
+  }
   function renderLineups(teams) {
     const [a,b] = teams;
     const aStarters = a.starters || [];
@@ -215,16 +230,17 @@ body:not(.champ) #editor,body.semi #editor{display:none!important}#editor{margin
     const length = Math.max(aStarters.length,bStarters.length);
     if (!length) { $('lineup').className='empty'; $('lineup').textContent='No starter list was returned for one or both rosters.'; return; }
     let html = '<div class="playerlist">';
-    for (let i=0;i<length;i++) {
-      const aid = aStarters[i], bid = bStarters[i];
-      const ap = aid && aid !== '0' ? playerInfo(aid) : {name:'Empty slot',position:'',team:''};
-      const bp = bid && bid !== '0' ? playerInfo(bid) : {name:'Empty slot',position:'',team:''};
-      // The middle badge is the lineup slot from the league settings, not the player's position.
-      const apos = slots[i]==='FLEX' ? 'WRT' : slots[i] || ap.position || bp.position || `S${i+1}`;
-      const as = aid && a.calculatedPlayers[String(aid)] != null ? fmt(a.calculatedPlayers[String(aid)]) : '—';
-      const bs = bid && b.calculatedPlayers[String(bid)] != null ? fmt(b.calculatedPlayers[String(bid)]) : '—';
-      html += `<div class="playerrow"><div class="playercell"><div class="playername">${esc(ap.name)}</div><div class="playerteam"><span class="pt-${esc(ap.position)}">${esc(ap.position)}</span>${ap.team ? ' · '+esc(ap.team) : ''}</div><div class="playerteam">${gameHtml(ap.team)}</div></div><div class="pts">${as}<div class="proj">${projText(a,aid)}</div></div><div class="pos pos-${esc(apos)}">${apos==='WRT' ? '<span class="pt-WR">W</span><span class="pt-RB">R</span><span class="pt-TE">T</span>' : esc(apos)}</div><div class="pts">${bs}<div class="proj">${projText(b,bid)}</div></div><div class="playercell right"><div class="playername">${esc(bp.name)}</div><div class="playerteam"><span class="pt-${esc(bp.position)}">${esc(bp.position)}</span>${bp.team ? ' · '+esc(bp.team) : ''}</div><div class="playerteam">${gameHtml(bp.team)}</div></div></div>`;
-    }
+    const badge=(i,ap,bp)=>slots[i]==='FLEX' ? 'WRT' : slots[i] || ap.position || bp.position || `S${i+1}`;
+    for (let i=0;i<length;i++) html += playerRow(a,b,aStarters[i],bStarters[i],(ap,bp)=>badge(i,ap,bp));
+    // Bench: everyone on the roster who isn't starting, ordered by position. Not counted in totals.
+    const order=['QB','RB','WR','TE','K','DEF'];
+    const benchOf=t=>(t.players || []).filter(id=>!t.starters.includes(id) && !(t.roster.reserve || []).includes(id))
+      .sort((x,y)=>order.indexOf(playerInfo(x).position)-order.indexOf(playerInfo(y).position));
+    const aBench=benchOf(a), bBench=benchOf(b);
+    let benchHtml='';
+    for (let i=0;i<Math.max(aBench.length,bBench.length);i++) benchHtml += playerRow(a,b,aBench[i],bBench[i],()=>'BN');
+    $('bench').className=benchHtml?'':'empty';
+    $('bench').innerHTML=benchHtml ? '<div class="playerlist">'+benchHtml+'</div>' : 'No bench players.';
     html += '</div><div class="hint">Points shown are calculated from the weekly stat feed and league scoring settings. A dash means the stat feed has not returned a score for that player.</div>';
     $('lineup').className=''; $('lineup').innerHTML=html;
   }
@@ -496,7 +512,7 @@ body:not(.champ) #editor,body.semi #editor{display:none!important}#editor{margin
         const sleeperTotal=match ? num(match.points) : null;
         const hasScores=starters.some(pid=>calculatedPlayers[String(pid)] != null);
         const projected={};
-        for (const pid of starters) {
+        for (const pid of [...new Set([...starters,...players])]) {
           const result=scorePlayer(projections.rows[String(pid)],scoringCache.value);
           if (result !== null) projected[String(pid)]=result;
         }
@@ -534,7 +550,7 @@ body:not(.champ) #editor,body.semi #editor{display:none!important}#editor{margin
     if (statsCache.failed && ok) $('updatedAt').textContent+=' (stats may be out of date)';
     teams.forEach((t,i)=>{
       const side=i?'teamB':'teamA';
-      const values=Object.values(t.projected);
+      const values=t.starters.map(pid=>t.projected[String(pid)]).filter(v=>v!=null);
       $(side+'Proj').textContent=values.length ? 'Projected '+fmt(values.reduce((a,b)=>a+b,0)) : '';
       const waiting=t.starters.filter(pid=>pid && pid!=='0').map(pid=>playerInfo(pid)).filter(p=>games.byTeam[p.team]?.status?.type?.name==='STATUS_SCHEDULED');
       const counts={};
@@ -596,6 +612,7 @@ body:not(.champ) #editor,body.semi #editor{display:none!important}#editor{margin
     for (const id of ['teamAProj','teamBProj','teamAYet','teamBYet','winText']) $(id).textContent='';
     $('winBar').style.display='none';
     $('lineup').className='empty'; $('lineup').textContent='Loading lineups…';
+    $('bench').className='empty'; $('bench').textContent='Loading bench…';
     $('deltaText').textContent='Loading…'; $('champError').textContent='';
     connect();
   }
