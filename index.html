@@ -36,6 +36,12 @@ body.semi .team .sub{display:block}#semiNav{display:none;gap:8px;margin:0 0 12px
 #semiNav button[aria-pressed="true"]{border-color:var(--accent);color:var(--text)}
 .playerrow .pos-WRT{background:#ffffff14;font-size:10px}
 @media(max-width:560px){.tabs{gap:4px}.tabs button{flex:1;min-width:0;padding:8px 2px;font-size:11.5px}}
+body:not(.champ) #editor,body.semi #editor{display:none!important}#editor{margin:0 0 14px}#editPanel{display:grid;gap:8px;margin-top:8px}#editPanel[hidden]{display:none}
+#editor button,#editor select,#editor input{font:inherit;font-size:16px;padding:10px;border-radius:10px;border:1px solid var(--line);background:#20263a;color:var(--text);min-width:0;width:100%}
+#editToggle,#edSave{font-weight:700}#edMsg{font-size:14px}
+#peek{position:fixed;inset:0;z-index:20;background:#000a;display:flex;align-items:center;justify-content:center;padding:16px}#peek[hidden]{display:none}
+#peekBox{background:#1b2032;border:1px solid var(--line);border-radius:16px;padding:16px;width:100%;max-width:420px;max-height:85%;overflow:auto;font-size:14px;line-height:1.7}
+#peekClose{float:right;font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--text);cursor:pointer}
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&display=swap">
 </head>
@@ -49,6 +55,22 @@ body.semi .team .sub{display:block}#semiNav{display:none;gap:8px;margin:0 0 12px
   <nav class="tabs"><button id="tabChamp" aria-pressed="true">Championship</button><button id="tabSemi" aria-pressed="false">Semifinals</button><button id="tabQuarter" aria-pressed="false">Quarterfinals</button><button id="tabOther" aria-pressed="false">Compare</button></nav>
   <div id="champError" role="alert"></div>
   <div id="semiNav"><button id="semi0" aria-pressed="true">BabyPanther vs Saquontum Physics</button><button id="semi1" aria-pressed="false">Suds vs For the love of the Game</button></div>
+
+  <div id="editor" style="display:none">
+    <button id="editToggle">Edit lineup</button>
+    <div id="editPanel" hidden>
+      <select id="edTeam" aria-label="Team"></select>
+      <input id="edPin" type="password" placeholder="Team PIN" autocomplete="off">
+      <select id="edAction" aria-label="Action"><option value="swap">Change a starter</option><option value="add">Pick up a free agent</option></select>
+      <input id="edSearch" placeholder="Search free agents (name or position)">
+      <select id="edA" aria-label="First choice"></select>
+      <select id="edB" aria-label="Second choice"></select>
+      <button id="edSave">Save</button>
+      <div id="edMsg" role="status"></div>
+    </div>
+  </div>
+
+  <div id="peek" hidden><div id="peekBox"><button id="peekClose">Close</button><div id="peekBody">Loading…</div></div></div>
 
   <div class="grid">
     <aside class="panel">
@@ -96,7 +118,7 @@ body.semi .team .sub{display:block}#semiNav{display:none;gap:8px;margin:0 0 12px
       </section>
 
       <section class="panel">
-        <div class="sectionhead"><h2>Player score audit</h2><span class="tag">WEEKLY STATS</span></div>
+        <div class="sectionhead"><h2>Player score audit</h2><span class="tag" id="peekOpen" style="cursor:pointer">WEEKLY STATS</span></div>
         <div id="audit" class="empty">Player-level scoring details will appear here.</div>
       </section>
     </main>
@@ -118,7 +140,12 @@ body.semi .team .sub{display:block}#semiNav{display:none;gap:8px;margin:0 0 12px
   const setStatus = (message, kind='') => { $('status').className = 'status '+kind; $('status').textContent = message; $('champError').textContent = kind === 'err' ? message : ''; };
   const setBusy = busy => { $('connectBtn').disabled = busy; $('connectBtn').innerHTML = busy ? '<span class="spinner"></span>Loading Sleeper data…' : 'Connect & validate'; };
   async function getJson(url) {
-    const res = await fetch(url, {cache:'no-store'});
+    // A changing number on the address asks for a fresh copy instead of a cached one.
+    // The 15-second limit keeps one stalled request from blocking every later refresh.
+    const fresh = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
+    const abort = new AbortController();
+    setTimeout(() => abort.abort(), 15000);
+    const res = await fetch(fresh, {cache:'no-store', signal:abort.signal});
     if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
     return res.json();
   }
@@ -321,6 +348,85 @@ body.semi .team .sub{display:block}#semiNav{display:none;gap:8px;margin:0 0 12px
     if (!variance) return Math.abs(diff)<0.005 ? 50 : diff>0 ? 100 : 0;
     return Math.min(99,Math.max(1,Math.round(100*normalCdf(diff/Math.sqrt(variance)))));
   }
+  // Paste the Apps Script web app address (ends in /exec) between the quotes to turn on editing.
+  const LINEUPS_URL = '';
+  let savedTeams = {}, league17 = null;
+  async function getSaved() {
+    const res=await fetch(LINEUPS_URL,{cache:'no-store'});
+    const data=await res.json();
+    if (!data.ok) throw new Error(data.error);
+    savedTeams=data.teams;
+  }
+  const withSaved = rosters => rosters.map(r => savedTeams[r.roster_id] ? {...r, ...savedTeams[r.roster_id]} : r);
+  const label = id => { if (id==='0') return 'Empty'; const p=playerInfo(id); return `${p.name} (${p.position}${p.team ? ', '+p.team : ''})`; };
+  const options = list => list.map(([v,t])=>`<option value="${esc(v)}">${esc(t)}</option>`).join('');
+  const eligible = (id,slot) => { const p=playerInfo(id).position; return slot==='FLEX' ? ['RB','WR','TE'].includes(p) : p===slot; };
+  const locked = id => id!=='0' && ['in','post'].includes(games.byTeam[playerInfo(id).team]?.status?.type?.state);
+  function fillEditor() {
+    if (!league17) return;
+    const mine=withSaved(league17.rosters).find(r=>String(r.roster_id)===$('edTeam').value);
+    if (!mine) return;
+    const add=$('edAction').value==='add';
+    $('edSearch').style.display=add?'':'none';
+    const reserve=mine.reserve || [];
+    if (add) {
+      const taken=new Set(withSaved(league17.rosters).flatMap(r=>r.players || []));
+      const q=$('edSearch').value.trim().toLowerCase();
+      const found=q.length<2 && !['k','te','qb','rb','wr'].includes(q) ? [] : Object.entries(playerDb)
+        .filter(([id,[name,pos,team]])=>team && ['QB','RB','WR','TE','K','DEF'].includes(pos) && !taken.has(id) && !locked(id) && (name.toLowerCase().includes(q) || pos.toLowerCase()===q))
+        .slice(0,40);
+      $('edA').innerHTML=options(found.length ? found.map(([id])=>[id,'Add '+label(id)]) : [['','Type to search free agents']]);
+      $('edB').innerHTML=options([['','Drop nobody'],...mine.players.filter(id=>!reserve.includes(id) && !locked(id)).map(id=>[id,'Drop '+label(id)])]);
+    } else {
+      const slot=$('edA').value;
+      $('edA').innerHTML=options(mine.starters.map((id,i)=>[i,`${slots[i]==='FLEX'?'WRT':slots[i]}: ${label(id)}`]));
+      if (slot && Number(slot)<mine.starters.length) $('edA').value=slot;
+      const i=Number($('edA').value);
+      const choices=mine.players.filter(id=>id!==mine.starters[i] && !reserve.includes(id) && !locked(id) && eligible(id,slots[i]));
+      $('edB').innerHTML=options(choices.length ? choices.map(id=>[id,'Start '+label(id)]) : [['','No one eligible']]);
+    }
+  }
+  async function saveEdit() {
+    const add=$('edAction').value==='add', a=$('edA').value, b=$('edB').value;
+    if (add ? !a : !b) { $('edMsg').textContent='Choose a player first.'; return; }
+    $('edSave').disabled=true; $('edMsg').textContent='Saving…';
+    try {
+      const body={team:Number($('edTeam').value), pin:$('edPin').value, action:$('edAction').value};
+      Object.assign(body, add ? {in:a, drop:b} : {slot:Number(a), in:b});
+      // A plain-text body keeps the browser from sending a preflight that Apps Script can't answer.
+      const data=await (await fetch(LINEUPS_URL,{method:'POST',body:JSON.stringify(body)})).json();
+      if (!data.ok) throw new Error(data.error);
+      savedTeams=data.teams; $('edMsg').textContent='Saved.'; fillEditor(); connect();
+    } catch(e) {
+      $('edMsg').textContent='Not saved: '+e.message+'. If kickoff is close, post the change in the league chat.';
+    } finally { $('edSave').disabled=false; }
+  }
+  $('editToggle').addEventListener('click',()=>{ $('editPanel').hidden=!$('editPanel').hidden; fillEditor(); });
+  for (const id of ['edTeam','edAction','edA']) $(id).addEventListener('change',()=>{ if (id!=='edA' || $('edAction').value==='swap') fillEditor(); });
+  $('edSearch').addEventListener('input',fillEditor);
+  $('edSave').addEventListener('click',saveEdit);
+  // Hidden refresh test: Kaptain Obvious II's 2027 roster, checked every 60 seconds while open.
+  let peekLast='', peekChanged='', peekTimer=null;
+  async function loadPeek() {
+    const base=`${API}/league/1444189303419719680`;
+    try {
+      const [rosters,users]=await Promise.all([getJson(base+'/rosters'),getJson(base+'/users')]);
+      const want='kaptainobviousii', norm=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+      const user=users.find(u=>[u.metadata?.team_name,u.display_name,u.username].some(n=>norm(n)===want));
+      const roster=user && rosters.find(r=>String(r.owner_id)===String(user.user_id));
+      if (!roster) throw new Error('Kaptain Obvious II was not found in the 2027 league');
+      const starters=roster.starters || [], bench=(roster.players || []).filter(id=>!starters.includes(id));
+      const now=new Date().toLocaleTimeString(), snapshot=JSON.stringify([starters,[...bench].sort()]);
+      if (peekLast && snapshot!==peekLast) peekChanged=now;
+      peekLast=snapshot;
+      const line=id=>{ if (id==='0') return 'Empty'; const p=playerInfo(id); return esc(`${p.position} · ${p.name} ${p.team}`); };
+      $('peekBody').innerHTML=`<b>Kaptain Obvious II</b><br>Last checked: ${now}<br>Last change seen: ${peekChanged || 'none yet'}<br><br><b>Starters</b><br>${starters.map(line).join('<br>')}<br><br><b>Bench</b><br>${bench.map(line).join('<br>')}`;
+    } catch(e) {
+      $('peekBody').textContent='Could not load: '+e.message;
+    }
+  }
+  $('peekOpen').addEventListener('click',()=>{ $('peek').hidden=false; peekLast=peekChanged=''; $('peekBody').textContent='Loading…'; loadPeek(); clearInterval(peekTimer); peekTimer=setInterval(loadPeek,60000); });
+  $('peekClose').addEventListener('click',()=>{ $('peek').hidden=true; clearInterval(peekTimer); });
   async function connect(silent=false) {
     if (busy) { if (silent !== true) pending = true; return; }
     silent = silent === true;
@@ -333,7 +439,7 @@ body.semi .team .sub{display:block}#semiNav{display:none;gap:8px;margin:0 0 12px
     $('connectionPill').textContent='CONNECTING…'; $('connectionPill').className='pill';
     if (!silent) setStatus('Requesting league settings, rosters, users, Week '+week+' matchup data, and weekly player stats…');
     try {
-      const [league,rosters,users,matchups] = await Promise.all([
+      let [league,rosters,users,matchups] = await Promise.all([
         getJson(`${API}/league/${encodeURIComponent(leagueId)}`),
         getJson(`${API}/league/${encodeURIComponent(leagueId)}/rosters`),
         getJson(`${API}/league/${encodeURIComponent(leagueId)}/users`),
@@ -343,12 +449,29 @@ body.semi .team .sub{display:block}#semiNav{display:none;gap:8px;margin:0 0 12px
       if (!league || !Array.isArray(rosters) || !Array.isArray(users) || !Array.isArray(matchups)) throw new Error('Sleeper returned an unexpected response. Check the league ID and API availability.');
       if (started!==stamp) return; // the person switched views while this was loading
       slots=(league.roster_positions || []).filter(p=>p!=='BN');
+      // Lineups are locked in the finished 2026 league, so Week 17 rosters come from its 2027 renewal.
+      // Scoring rules, stats and earlier weeks still use the 2026 league and season.
+      if (Number(week)===17 && leagueId==='1391500700793470976') {
+        rosters=await getJson(`${API}/league/1444189303419719680/rosters`);
+        if (!rosters.some(r=>r.starters?.some(id=>id!=='0'))) throw new Error('The 2027 league has no lineups yet');
+      }
+      let savedError=false;
+      if (Number(week)===17 && LINEUPS_URL) {
+        try { await getSaved(); } catch(e) { console.warn(e); savedError=true; }
+        league17={rosters,users};
+      }
       fillTeams(rosters,users);
       const final=Number(week)===17;
       if (ROUNDS[view]) pairIds(ROUNDS[view].pairs[semi],rosters,users).forEach((id,i)=>{ ids[i]=id; });
       else if (final) pairIds(CHAMPIONSHIP,rosters,users).forEach((id,i)=>{ ids[i]=id; if (!champ) $(i?'teamB':'teamA').value=id; });
       if (!champ) $('teamA').disabled=$('teamB').disabled=final;
       $('modeTag').textContent=ROUNDS[view]?ROUNDS[view].tag:final?'CHAMPIONSHIP':'TEST MODE';
+      if (view==='champ' && LINEUPS_URL) {
+        $('editor').style.display='block';
+        const html=options(ids.map(id=>rosters.find(r=>String(r.owner_id || r.roster_id)===id)).filter(Boolean).map(r=>[r.roster_id,teamName(users.find(u=>String(u.user_id)===String(r.owner_id)),r)]));
+        if ($('edTeam').innerHTML!==html) $('edTeam').innerHTML=html;
+      }
+      if (Number(week)===17) rosters=withSaved(rosters);
       const rosterA=rosters.find(r=>String(r.roster_id)===ids[0] || String(r.owner_id)===ids[0]), rosterB=rosters.find(r=>String(r.roster_id)===ids[1] || String(r.owner_id)===ids[1]);
       if (!rosterA || !rosterB) throw new Error(`Could not find both roster IDs. Available roster IDs: ${rosters.map(r=>r.roster_id).join(', ')}. The entered values can be Sleeper user IDs or roster IDs.`);
       const userById=Object.fromEntries(users.map(u=>[String(u.user_id),u]));
@@ -381,6 +504,7 @@ body.semi .team .sub{display:block}#semiNav{display:none;gap:8px;margin:0 0 12px
       };
       const teams=[buildTeam(rosterA,matchA),buildTeam(rosterB,matchB)];
       lastData={league,teams,week,season,matchups};
+      if (savedError) $('champError').textContent='Saved lineup changes could not be loaded, so these lineups may be out of date.';
       render(teams,league,week,season);
       $('connectionPill').textContent='CONNECTED'; $('connectionPill').className='pill live';
       $('refreshBtn').disabled=false;
